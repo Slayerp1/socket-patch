@@ -700,7 +700,8 @@ fn an_undeclared_package_in_the_interpreter_on_path_makes_no_record_stale() {
 /// The case the stale skip is for: a project with no environment of its
 /// own declares the package, installs into the interpreter on `PATH`, and
 /// has moved to another version there. The record is stale, the run does
-/// not fail, and the prune is the remedy.
+/// not fail, and the prune is the remedy (offline, the `remove` that does
+/// the same, #2590).
 #[cfg(unix)]
 #[test]
 fn a_declared_package_that_moved_in_the_interpreter_on_path_is_stale() {
@@ -711,8 +712,10 @@ fn a_declared_package_that_moved_in_the_interpreter_on_path_is_stale() {
         assert!(
             stderr.contains("Warning: 1 manifest patch is stale")
                 && stderr.contains("  - pkg:pypi/dupkit@1.0.0 (2.0.0 is installed)")
-                && stderr
-                    .contains("Run `socket-patch scan --prune` to remove it from the manifest."),
+                && stderr.contains(
+                    "Run `socket-patch remove pkg:pypi/dupkit@1.0.0` to remove it from the \
+                     manifest."
+                ),
             "{what}:\n{stderr}"
         );
     };

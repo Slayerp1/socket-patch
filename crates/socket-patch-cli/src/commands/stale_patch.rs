@@ -132,6 +132,12 @@ impl StalePatch {
                 self.version,
                 rollback_command(common, &self.purl, copy)
             ),
+            // `scan` cannot run offline, so an offline run names the
+            // command that drops the record with no network (#2590).
+            None if common.offline => format!(
+                "run `{}` to remove it from the manifest",
+                remove_command(common, &self.purl)
+            ),
             None => format!(
                 "run `{}` to remove it from the manifest",
                 prune.get_or_init(|| prune_command(common))
@@ -214,6 +220,17 @@ pub(crate) fn prune_command(common: &GlobalArgs) -> String {
     format!("socket-patch scan --prune{}", scope(common))
 }
 
+/// The command that drops the record of `purl` with no network, scoped
+/// like [`prune_command`]: the remedy of an offline run, where `scan`
+/// refuses to run.
+fn remove_command(common: &GlobalArgs, purl: &str) -> String {
+    format!(
+        "socket-patch remove {}{}",
+        crate::ui::shell_word(purl),
+        scope(common)
+    )
+}
+
 /// The command that restores the copy of `purl` that is still patched and
 /// then drops its record, scoped like [`prune_command`], with `-g` added
 /// for a copy only a global rollback reaches.
@@ -254,6 +271,8 @@ fn scope(common: &GlobalArgs) -> String {
 /// The human notice for `stale` (empty when there is none): what is stale,
 /// what the project uses instead, and the remedy. The records `scan
 /// --prune` removes share one remedy line; a record it keeps has its own.
+/// An offline run, where `scan` refuses to run, names a `remove` for each
+/// record the prune would remove instead.
 pub(crate) fn notice_lines(stale: &[StalePatch], common: &GlobalArgs) -> Vec<String> {
     if stale.is_empty() {
         return Vec::new();
@@ -289,7 +308,19 @@ pub(crate) fn notice_lines(stale: &[StalePatch], common: &GlobalArgs) -> Vec<Str
             ),
         });
     }
-    if prunable > 0 {
+    if prunable > 0 && common.offline {
+        for patch in stale.iter().filter(|patch| patch.still_patched.is_none()) {
+            lines.push(format!(
+                "Run `{}` to remove {} from the manifest.",
+                remove_command(common, &patch.purl),
+                if prunable == stale.len() && prunable == 1 {
+                    "it".to_string()
+                } else {
+                    normalize_purl(&patch.purl).into_owned()
+                }
+            ));
+        }
+    } else if prunable > 0 {
         lines.push(format!(
             "Run `{}` to remove {} from the manifest.",
             prune_command(common),
@@ -1111,5 +1142,51 @@ mod tests {
             lines[3],
             "Run `socket-patch scan --prune` to remove them from the manifest."
         );
+    }
+
+    /// #2590: `scan` refuses to run offline, so an offline run names the
+    /// `remove` that drops each record with no network, scoped like the
+    /// prune. A record the prune keeps still names its `rollback`.
+    #[test]
+    fn an_offline_run_names_remove_not_the_prune() {
+        let offline = common(&["--offline", "--cwd", "sp ace/app", "--ecosystems", "npm"]);
+        let one = stale(&["2.0.0"], Evidence::Lockfile);
+        assert_eq!(
+            notice_lines(std::slice::from_ref(&one), &offline),
+            vec![
+                "Warning: 1 manifest patch is stale (the project uses another version of the \
+                 package; skipped):"
+                    .to_string(),
+                "  - pkg:npm/widget@1.0.0 (the project lockfile resolves 2.0.0)".to_string(),
+                "Run `socket-patch remove pkg:npm/widget@1.0.0 --cwd 'sp ace/app' --ecosystems \
+                 npm` to remove it from the manifest."
+                    .to_string(),
+            ]
+        );
+        assert_eq!(
+            one.detail(&offline),
+            "The patch is for 1.0.0, but the project lockfile resolves 2.0.0 (stale patch); \
+             run `socket-patch remove pkg:npm/widget@1.0.0 --cwd 'sp ace/app' --ecosystems \
+             npm` to remove it from the manifest"
+        );
+
+        let kept = StalePatch {
+            purl: "pkg:cargo/gadget@1.0.0".to_string(),
+            still_patched: Some(PatchedCopy::InScope),
+            ..stale(&["1.0.1"], Evidence::Lockfile)
+        };
+        let lines = notice_lines(&[one, kept], &common(&["--offline"]));
+        assert_eq!(
+            &lines[3..],
+            [
+                "A copy of pkg:cargo/gadget@1.0.0 on this machine is still patched: run \
+                 `socket-patch rollback pkg:cargo/gadget@1.0.0` to restore it and remove the \
+                 patch from the manifest.",
+                "Run `socket-patch remove pkg:npm/widget@1.0.0` to remove pkg:npm/widget@1.0.0 \
+                 from the manifest.",
+            ],
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|line| line.contains("scan --prune")));
     }
 }

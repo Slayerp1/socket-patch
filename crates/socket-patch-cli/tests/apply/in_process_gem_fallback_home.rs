@@ -2294,7 +2294,8 @@ fn check_calls_the_record_of_a_leftover_copy_stale_and_names_the_rollback() {
     }
 
     // With no copy of the record's version on disk the prune removes the
-    // record, and is the remedy.
+    // record; this offline run names the `remove` that does it with no
+    // network (#2590).
     let fx = build_fixture(
         Store::VendorBundle,
         Home::Installed,
@@ -2308,7 +2309,7 @@ fn check_calls_the_record_of_a_leftover_copy_stale_and_names_the_rollback() {
     let (code, stdout, stderr) = run_apply(&fx, &["--check"]);
     assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
     assert!(
-        stderr.contains("socket-patch scan --prune") && !stderr.contains("rollback"),
+        stderr.contains("socket-patch remove ") && !stderr.contains("rollback"),
         "stderr={stderr}"
     );
 }
